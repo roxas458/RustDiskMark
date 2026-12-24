@@ -4,6 +4,7 @@ mod drives;
 mod metrics;
 mod workload;
 mod scheduler;
+mod controller;
 #[cfg(windows)]
 mod direct_io;
 #[cfg(windows)]
