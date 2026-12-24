@@ -5,6 +5,8 @@ mod metrics;
 mod workload;
 #[cfg(windows)]
 mod direct_io;
+#[cfg(windows)]
+mod iocp;
 
 use app::DiskMarkApp;
 
