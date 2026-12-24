@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::metrics::Counters;
 
 const NO_BUFFERING: u32 = 0x20000000;
+const DELETE_ON_CLOSE: u32 = 0x04000000;
 
 // Conservative alignment for common 512-byte and 4 KiB sectors.
 // Other alignment requirements must be rejected by the OS.
@@ -23,7 +24,7 @@ pub struct DirectFile {
 
 impl DirectFile {
     /// Creates a new dedicated test file; never opens an existing target.
-    /// Caller owns cleanup after this handle is closed.
+    /// Windows deletes the dedicated file when the last handle closes.
     pub fn create(path: &Path, bytes: u64, block: usize) -> io::Result<Self> {
         if !matches!(block, 4096 | 131072 | 1048576)
             || bytes == 0
@@ -43,7 +44,7 @@ impl DirectFile {
             .read(true)
             .write(true)
             .create_new(true)
-            .custom_flags(NO_BUFFERING)
+            .custom_flags(NO_BUFFERING | DELETE_ON_CLOSE)
             .open(path)?;
         Ok(Self { file, bytes, block, buffer })
     }
@@ -62,7 +63,7 @@ impl DirectFile {
         random: bool,
         write: bool,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> io::Result<Counters> {
+    ) -> io::Result<(Counters, Duration)> {
         use std::sync::atomic::Ordering;
         let mut counters = Counters::default();
         let start = Instant::now();
@@ -90,6 +91,6 @@ impl DirectFile {
             counters.record(self.block as u64, issued.elapsed());
             index = (index + 1) % blocks;
         }
-        Ok(counters)
+        Ok((counters, start.elapsed()))
     }
 }
