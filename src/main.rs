@@ -2,6 +2,8 @@ mod app;
 mod benchmark;
 mod drives;
 mod metrics;
+#[cfg(windows)]
+mod direct_io;
 
 use app::DiskMarkApp;
 
