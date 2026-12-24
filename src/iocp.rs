@@ -27,6 +27,14 @@ impl Overlapped {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn GetQueuedCompletionStatus(
+        port: *mut c_void,
+        bytes: *mut u32,
+        key: *mut usize,
+        request: *mut *mut Overlapped,
+        timeout: u32,
+    ) -> i32;
+    fn CancelIoEx(file: *mut c_void, request: *mut Overlapped) -> i32;
     fn CreateIoCompletionPort(
         file: *mut c_void,
         existing: *mut c_void,
@@ -35,7 +43,29 @@ extern "system" {
     ) -> *mut c_void;
 }
 
+pub struct Completion {
+    pub bytes: u32,
+    pub key: usize,
+    pub request: *mut Overlapped,
+    pub error: Option<io::Error>,
+}
+
 pub struct CompletionPort(OwnedHandle);
+
+/// Requests cancellation, not completion. The caller must still drain all
+/// outstanding completion packets before releasing request storage.
+pub fn cancel_all(file: &std::fs::File) -> io::Result<()> {
+    let ok = unsafe { CancelIoEx(file.as_raw_handle(), ptr::null_mut()) };
+    if ok != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(1168) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
 
 impl CompletionPort {
     pub fn new(concurrency: u32) -> io::Result<Self> {
@@ -47,6 +77,27 @@ impl CompletionPort {
         }
         // SAFETY: successful creation returns a newly owned kernel handle.
         Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    /// Failed operations also produce packets and must retire their slots.
+    pub fn poll(&self, timeout_ms: u32) -> io::Result<Option<Completion>> {
+        let mut bytes = 0;
+        let mut key = 0;
+        let mut request = ptr::null_mut();
+        let ok = unsafe {
+            GetQueuedCompletionStatus(
+                self.0.as_raw_handle(), &mut bytes, &mut key, &mut request, timeout_ms,
+            )
+        };
+        let error = if ok == 0 { Some(io::Error::last_os_error()) } else { None };
+        if request.is_null() {
+            return match error {
+                Some(e) if e.raw_os_error() == Some(258) => Ok(None),
+                Some(e) => Err(e),
+                None => Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected empty packet")),
+            };
+        }
+        Ok(Some(Completion { bytes, key, request, error }))
     }
 
     /// The caller must open the file for overlapped I/O.
@@ -72,6 +123,12 @@ mod tests {
         assert_eq!(request.offset, 0x9abcdef0);
         assert_eq!(request.offset_high, 0x12345678);
         assert!(request.event.is_null());
+    }
+
+    #[test]
+    fn empty_port_times_out() {
+        let port = CompletionPort::new(1).unwrap();
+        assert!(port.poll(0).unwrap().is_none());
     }
 
     #[test]
