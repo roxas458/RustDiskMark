@@ -11,6 +11,8 @@ mod direct_io;
 mod iocp;
 #[cfg(windows)]
 mod storage;
+#[cfg(windows)]
+mod native_controller;
 
 use app::DiskMarkApp;
 
