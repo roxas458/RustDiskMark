@@ -204,3 +204,102 @@ mod request_tests {
         assert!(Request::new(4096, 8192).is_err());
     }
 }
+
+
+/// Experimental single-worker runtime. The caller supplies an exclusively
+/// owned, prepared overlapped test file, already associated with this port.
+/// No other requests may use the port or file during this run.
+/// # Safety
+/// The file must have the stated length and alignment and must not suppress
+/// completion packets for synchronous success.
+pub unsafe fn run(
+    file: &std::fs::File,
+    port: &CompletionPort,
+    workload: crate::workload::Workload,
+    length: u64,
+    alignment: usize,
+    duration: std::time::Duration,
+    write: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<(crate::metrics::Counters, std::time::Duration)> {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    if workload.threads != 1 || !workload.valid_geometry(length, alignment)
+        || duration.is_zero() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid workload"));
+    }
+    let mut queue = crate::scheduler::Scheduler::new(workload.queue_depth as usize)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unsupported queue depth"))?;
+    let mut requests = Vec::new();
+    for _ in 0..workload.queue_depth {
+        requests.push(Request::new(workload.block_bytes, alignment)?);
+    }
+    let mut counters = crate::metrics::Counters::default();
+    let start = Instant::now();
+    let mut index = 0u64;
+    let blocks = length / workload.block_bytes as u64;
+    let mut seed = 0x123456789abcdefu64;
+    let mut failure = None;
+    let mut stopping = false;
+    let mut measured = duration;
+    loop {
+        if !stopping && (start.elapsed() >= duration || cancel.load(Ordering::Relaxed) || failure.is_some()) {
+            measured = start.elapsed();
+            stopping = true;
+            queue.stop();
+            if cancel.load(Ordering::Relaxed) || failure.is_some() {
+                if let Err(e) = cancel_all(file) {
+                    if failure.is_none() { failure = Some(e); }
+                }
+            }
+        }
+        if !stopping {
+            while let Some(slot) = queue.reserve(Instant::now()) {
+                if workload.random {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    index = seed % blocks;
+                }
+                let offset = index * workload.block_bytes as u64;
+                index = (index + 1) % blocks;
+                if let Err(e) = unsafe { requests[slot].submit(file, offset, write) } {
+                    queue.complete(slot, Instant::now());
+                    failure = Some(e);
+                    break;
+                }
+            }
+            if failure.is_some() { continue; }
+        }
+        if queue.drained() { break; }
+        match port.poll(50) {
+            Ok(Some(packet)) => {
+                let slot = requests.iter_mut().position(|r| std::ptr::eq(&mut r.overlapped, packet.request));
+                if let Some(slot) = slot {
+                    if let Some(latency) = queue.complete(slot, Instant::now()) {
+                        if let Some(e) = packet.error {
+                            if !stopping && failure.is_none() { failure = Some(e); }
+                        } else if packet.bytes as usize != workload.block_bytes {
+                            if failure.is_none() { failure = Some(io::Error::new(io::ErrorKind::UnexpectedEof, "short transfer")); }
+                        } else if !stopping && start.elapsed() <= duration {
+                            counters.record(packet.bytes as u64, latency);
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                // A broken completion port cannot prove that the kernel has
+                // released the buffers. Leak them rather than free live memory.
+                let _ = cancel_all(file);
+                std::mem::forget(requests);
+                return Err(e);
+            }
+        }
+    }
+    if let Some(e) = failure { return Err(e); }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
+    Ok((counters, measured))
+}
