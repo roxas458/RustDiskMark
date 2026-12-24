@@ -1,6 +1,7 @@
 mod app;
 mod benchmark;
 mod drives;
+mod metrics;
 
 use app::DiskMarkApp;
 
