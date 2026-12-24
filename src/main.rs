@@ -8,6 +8,8 @@ mod scheduler;
 mod direct_io;
 #[cfg(windows)]
 mod iocp;
+#[cfg(windows)]
+mod storage;
 
 use app::DiskMarkApp;
 
