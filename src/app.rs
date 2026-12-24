@@ -122,7 +122,7 @@ impl eframe::App for DiskMarkApp {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Drive:");
-                let text = self.drives.get(self.selected).map(|d| d.name.as_str()).unwrap_or("No drives detected");
+                let text = self.drives.get(self.selected).map(|d| d.name.clone()).unwrap_or_else(|| "No drives detected".to_owned());
                 ui.add_enabled_ui(!self.running, |ui| {
                     egui::ComboBox::from_id_salt("drive").selected_text(text).width(390.0).show_ui(ui, |ui| {
                         for (i, drive) in self.drives.iter().enumerate() {
