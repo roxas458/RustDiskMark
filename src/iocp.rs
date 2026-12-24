@@ -27,6 +27,10 @@ impl Overlapped {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn ReadFile(file: *mut c_void, buffer: *mut c_void, bytes: u32,
+        transferred: *mut u32, request: *mut Overlapped) -> i32;
+    fn WriteFile(file: *mut c_void, buffer: *const c_void, bytes: u32,
+        transferred: *mut u32, request: *mut Overlapped) -> i32;
     fn GetQueuedCompletionStatus(
         port: *mut c_void,
         bytes: *mut u32,
@@ -134,5 +138,69 @@ mod tests {
     #[test]
     fn creates_completion_port() {
         assert!(CompletionPort::new(1).is_ok());
+    }
+}
+
+
+/// Heap-allocated, independently aligned request storage.
+pub struct Request {
+    buffer: std::ptr::NonNull<u8>,
+    layout: std::alloc::Layout,
+    pub overlapped: Overlapped,
+}
+
+impl Request {
+    pub fn new(bytes: usize, alignment: usize) -> io::Result<Box<Self>> {
+        if !matches!(bytes, 4096 | 131072 | 1048576) || alignment < 512
+            || bytes % alignment != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid buffer geometry"));
+        }
+        let layout = std::alloc::Layout::from_size_align(bytes, alignment)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid alignment"))?;
+        let buffer = std::ptr::NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::OutOfMemory, "request allocation failed"))?;
+        Ok(Box::new(Self { buffer, layout, overlapped: Overlapped::at(0) }))
+    }
+
+    /// # Safety
+    /// File must be opened for overlapped I/O and associated with the port.
+    /// Caller must keep this allocation and file alive and exclusively reserved
+    /// until its completion packet is consumed, including after cancellation.
+    /// Offset and buffer geometry must satisfy the device requirements.
+    pub unsafe fn submit(&mut self, file: &std::fs::File, offset: u64, write: bool) -> io::Result<()> {
+        self.overlapped = Overlapped::at(offset);
+        let request = &mut self.overlapped;
+        let buffer = self.buffer.as_ptr().cast::<c_void>();
+        let bytes = self.layout.size() as u32;
+        let ok = if write {
+            unsafe { WriteFile(file.as_raw_handle(), buffer, bytes, ptr::null_mut(), request) }
+        } else {
+            unsafe { ReadFile(file.as_raw_handle(), buffer, bytes, ptr::null_mut(), request) }
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(997) { Ok(()) } else { Err(error) }
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        unsafe { std::alloc::dealloc(self.buffer.as_ptr(), self.layout) };
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    #[test]
+    fn independent_aligned_allocations() {
+        let a = Request::new(4096, 4096).unwrap();
+        let b = Request::new(4096, 4096).unwrap();
+        assert_eq!(a.buffer.as_ptr() as usize % 4096, 0);
+        assert_ne!(a.buffer, b.buffer);
+        assert!(Request::new(4096, 8192).is_err());
     }
 }
