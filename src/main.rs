@@ -1,0 +1,23 @@
+mod app;
+mod benchmark;
+mod drives;
+
+use app::DiskMarkApp;
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui_viewport(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "RustDiskMark 0.1.0",
+        options,
+        Box::new(|cc| Ok(Box::new(DiskMarkApp::new(cc)))),
+    )
+}
+
+fn egui_viewport() -> eframe::egui::ViewportBuilder {
+    eframe::egui::ViewportBuilder::default()
+        .with_inner_size([780.0, 570.0])
+        .with_min_inner_size([650.0, 480.0])
+}
