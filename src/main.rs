@@ -3,6 +3,7 @@ mod benchmark;
 mod drives;
 mod metrics;
 mod workload;
+mod scheduler;
 #[cfg(windows)]
 mod direct_io;
 #[cfg(windows)]
